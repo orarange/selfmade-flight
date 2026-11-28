@@ -1,4 +1,5 @@
 {
   "type": "external",
-  "language": "go"
+  "language": "go",
+  "relay": true
 }

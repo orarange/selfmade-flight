@@ -1,8 +1,9 @@
 // 飛行（自作ツールサーバーの外部ツール・Go）
 //
-// ゲームとサーバーのあいだに入る中継です。ランチャーの「入るサーバー」を 127.0.0.1:25570 にすると、
-// ゲームはこのツールを通ってサーバーに入ります。窓で f を押して Enter すると、ゲームの中で
-// スペースを2回押して飛べるようになります（クリエイティブと同じ飛び方）。
+// ゲームとサーバーのあいだに入る中継です。自作ツールサーバーのランチャー（0.3.0 から）は、このツールを選ぶと
+// ゲームの行き先を自動でこのツールに向けて、本当のサーバーを環境変数 SELFMADE_SERVER、待つところを
+// SELFMADE_RELAY_LISTEN で渡します（selfmade-tool.json の "relay": true）。
+// 窓で f を押して Enter すると、ゲームの中でスペースを2回押して飛べるようになります（クリエイティブと同じ飛び方）。
 package main
 
 import (
@@ -17,8 +18,9 @@ import (
 const configFile = "server.txt"
 
 func main() {
-	serverFlag := flag.String("server", "", "つなぐサーバー（例 localhost:25565）。なければ server.txt か、聞く")
-	listen := flag.String("listen", "127.0.0.1:25570", "ゲームを待つところ（このパソコンの中だけ）")
+	// ランチャー（0.3.0 から）が渡す環境変数があれば、それを使う
+	serverFlag := flag.String("server", os.Getenv("SELFMADE_SERVER"), "つなぐサーバー（例 localhost:25565）。なければ server.txt か、聞く")
+	listen := flag.String("listen", envOr("SELFMADE_RELAY_LISTEN", "127.0.0.1:25570"), "ゲームを待つところ（このパソコンの中だけ）")
 	startOn := flag.Bool("on", false, "はじめから飛行をオンにする")
 	flag.Parse()
 
@@ -44,7 +46,11 @@ func main() {
 
 	fmt.Println("飛行（自作ツールサーバー）")
 	fmt.Printf("  サーバー：%s\n", server)
-	fmt.Printf("  ランチャーの「入るサーバー」を %s にしてください\n", *listen)
+	if os.Getenv("SELFMADE_RELAY_LISTEN") != "" {
+		fmt.Println("  ランチャーが、ゲームをこのツールに通しています（設定はいりません）")
+	} else {
+		fmt.Printf("  ランチャーの「入るサーバー」を %s にしてください（ランチャー 0.3.0 からは自動です）\n", *listen)
+	}
 	fmt.Println("  f：飛行のオン・オフ（オンのあいだ、スペースを2回押すと飛べます）  s：様子  q：終わる")
 	fmt.Println("  ※空中でオフにすると落ちます。地面に降りてからオフにしてください")
 	status(fl)
@@ -89,6 +95,13 @@ func main() {
 			fmt.Println("f・s・q のどれかを入れてください")
 		}
 	}
+}
+
+func envOr(key, def string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return def
 }
 
 func status(fl *Flight) {
