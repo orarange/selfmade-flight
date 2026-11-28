@@ -7,7 +7,9 @@ package main
 //   - ゲーム → サーバー「移動」：飛行がオンで、ゲームが飛んでいるあいだは「地面にいる」にする
 //     （サーバーは飛んでいることを知らないので、そのままだと着地で落下のダメージを受けるため）
 //
-// オフラインモード（暗号化なし）のサーバーでだけ使える。オンラインモードのサーバーでは、ログインの途中で暗号化されるので中身を読めない。
+// 飛行が使えるのは、オフラインモード（暗号化なし）のサーバーだけ。オンラインモードのサーバーは、ログインの途中で
+// 暗号化を始める（Encryption Request）。そのときは、それ以降は何も読まず、何も変えずに、バイト列をそのまま渡すだけにする。
+// 暗号化を解くには Minecraft のアカウントのトークンが要るので、このツールは解かない。
 
 import (
 	"bufio"
@@ -33,7 +35,9 @@ const (
 const (
 	cbLoginSetCompression = 0x03
 	cbLoginSuccess        = 0x02
+	cbLoginEncryption     = 0x01
 	sbLoginAcknowledged   = 0x03
+	sbLoginEncryption     = 0x01
 	cbConfigFinish        = 0x03
 	sbConfigFinishAck     = 0x03
 	cbPlayStartConfig     = 0x69
@@ -230,7 +234,14 @@ type conn struct {
 	sbState   int // ゲーム → サーバー の状態
 	server    Abilities
 	haveAbil  bool
+	raw       bool // 暗号化が始まった。ここからは、そのまま渡すだけ
 	flying    bool // ゲームが飛んでいる（ゲームが送ってきた Player Abilities）
+}
+
+func (c *conn) isRaw() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.raw
 }
 
 func (c *conn) currentThreshold() int {
@@ -283,6 +294,8 @@ func (c *conn) fromServer(f *frame) error {
 			c.threshold = t // ゲームに渡す前に切り替える（ゲームの返事は、もう圧縮の形で来る）
 			_, err = c.toClient.Write(out)
 			return err
+		case c.cbState == stateLogin && f.id == cbLoginEncryption:
+			c.raw = true
 		case c.cbState == stateLogin && f.id == cbLoginSuccess:
 			c.cbState = stateConfig
 		case c.cbState == stateConfig && f.id == cbConfigFinish:
@@ -348,6 +361,11 @@ func (c *conn) fromClient(f *frame) ([]byte, error) {
 	return f.bytes(), nil
 }
 
+// sbAfterEncryption は、ゲームが暗号化の返事を送り終えたか（この後のゲームのバイト列は暗号化されている）
+func (c *conn) sbAfterEncryption(f *frame) bool {
+	return !f.compressed && f.id == sbLoginEncryption
+}
+
 // handshakeNext は Handshake の「次の状態」を読む
 func handshakeNext(body []byte) (int, error) {
 	r := bytes.NewReader(body)
@@ -389,6 +407,12 @@ func Serve(fl *Flight, client net.Conn, serverAddr string) error {
 				done <- err
 				return
 			}
+			if c.isRaw() {
+				fmt.Println("このサーバーは暗号化（オンラインモード）なので、飛行は使えません。そのまま中継します")
+				_, err := io.Copy(client, r)
+				done <- err
+				return
+			}
 		}
 	}()
 	go func() { // ゲーム → サーバー
@@ -405,6 +429,12 @@ func Serve(fl *Flight, client net.Conn, serverAddr string) error {
 				return
 			}
 			if _, err := server.Write(out); err != nil {
+				done <- err
+				return
+			}
+			// 暗号化の返事（Encryption Response）までは暗号化されていない。その後は、そのまま渡す
+			if c.isRaw() && c.sbAfterEncryption(f) {
+				_, err := io.Copy(server, r)
 				done <- err
 				return
 			}
